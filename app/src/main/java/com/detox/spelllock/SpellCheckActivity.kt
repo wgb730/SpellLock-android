@@ -345,23 +345,28 @@ class SpellCheckActivity : AppCompatActivity() {
         }
     }
 
+    /** 一个选项：释义 + 这个释义属于哪个单词 + 是否本题的正确答案。 */
+    private data class Option(val word: String, val meaning: String, val correct: Boolean)
+
     /** 生成 4 个选项：1 个正确释义 + 3 个干扰释义（同词表内随机取，去重）。 */
-    private fun buildOptions(entry: WordEntry, pool: List<WordEntry>): List<Pair<String, Boolean>> {
-        val picked = LinkedHashSet<String>()
-        picked.add(entry.meaning)
+    private fun buildOptions(entry: WordEntry, pool: List<WordEntry>): List<Option> {
+        val picked = LinkedHashMap<String, String>()
+        picked[entry.meaning] = entry.word
         var guard = 0
         while (picked.size < OPTION_COUNT && guard < 400) {
             guard++
             val other = pool[Random.nextInt(pool.size)]
             if (other.word == entry.word) continue
             if (other.meaning.isBlank()) continue
-            picked.add(other.meaning)
+            if (picked.containsKey(other.meaning)) continue
+            picked[other.meaning] = other.word
         }
-        val all = picked.map { it to (it == entry.meaning) }
-        return all.shuffled()
+        return picked.map { (meaning, word) ->
+            Option(word = word, meaning = meaning, correct = meaning == entry.meaning)
+        }.shuffled()
     }
 
-    private fun buildChoiceCard(entry: WordEntry, options: List<Pair<String, Boolean>>): View {
+    private fun buildChoiceCard(entry: WordEntry, options: List<Option>): View {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_card)
@@ -396,11 +401,26 @@ class SpellCheckActivity : AppCompatActivity() {
 
         var lockedOut = false
         val buttons = mutableListOf<Button>()
-        val correctIndex = options.indexOfFirst { it.second }
+        val correctIndex = options.indexOfFirst { it.correct }
+        // 选错时巧记单独显示（选项本身会就地标红/标绿并补上单词）。
+        val revealText = TextView(this).apply {
+            setBackgroundResource(R.drawable.bg_mnemonic)
+            setTextColor(ContextCompat.getColor(this@SpellCheckActivity, R.color.text_primary))
+            textSize = 14f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            visibility = View.GONE
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.topMargin = dp(10)
+            layoutParams = lp
+        }
 
-        options.forEachIndexed { index, pair ->
-            val isRight = pair.second
-            val label = ('A' + index) + ". " + pair.first
+        options.forEachIndexed { index, option ->
+            val isRight = option.correct
+            val label = ('A' + index) + ". " + option.meaning
             val button = Button(this).apply {
                 text = label
                 textSize = 15f
@@ -425,9 +445,17 @@ class SpellCheckActivity : AppCompatActivity() {
                 if (isRight) {
                     button.setBackgroundResource(R.drawable.bg_option_correct)
                 } else {
+                    // 选错：自己选的那条标红并写清它到底是哪个单词，正确的标绿摊开。
                     button.setBackgroundResource(R.drawable.bg_option_wrong)
-                    buttons.getOrNull(correctIndex)
-                        ?.setBackgroundResource(R.drawable.bg_option_correct)
+                    button.text = optionLabel("✗", option)
+                    buttons.getOrNull(correctIndex)?.let { correctButton ->
+                        correctButton.setBackgroundResource(R.drawable.bg_option_correct)
+                        correctButton.text = optionLabel("✓", options[correctIndex])
+                    }
+                    if (entry.mnemonic.isNotBlank()) {
+                        revealText.text = getString(R.string.mnemonic_prefix) + entry.mnemonic
+                        revealText.visibility = View.VISIBLE
+                    }
                     wrongWords.add(entry)
                     recordWrongWord(entry)
                 }
@@ -439,7 +467,24 @@ class SpellCheckActivity : AppCompatActivity() {
             }
             card.addView(button)
         }
+        card.addView(revealText)
         return card
+    }
+
+    /** 揭晓时的选项文案：「✗ 单词  释义」，单词加粗（对应释义属于哪个词）。 */
+    private fun optionLabel(mark: String, option: Option): CharSequence {
+        val builder = android.text.SpannableStringBuilder()
+        builder.append(mark).append(' ')
+        val start = builder.length
+        builder.append(option.word)
+        builder.setSpan(
+            android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+            start,
+            builder.length,
+            android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+        builder.append("  ").append(option.meaning)
+        return builder
     }
 
     private fun afterChoicePhase() {
